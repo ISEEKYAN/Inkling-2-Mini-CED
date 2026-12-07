@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "inkling2-ced"
+version = "0.1.0"
+description = "Pure-architectural KV cache compression (NoPE-MLA + Looped-CED + Tiered Cold/Hot KV + Compact Cold KV) and zero-fork vLLM plugin for Inkling-2-Mini"
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.4",
+    "safetensors>=0.4",
+    "transformers>=4.45",
+]
+
+[project.entry-points."vllm.general_plugins"]
+inkling2_ced = "vllm_inkling.plugin:register"
+
+[tool.setuptools.packages.find]
+include = ["vllm_inkling*", "src*"]

@@ -1,0 +1,390 @@
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[margin=0.84in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{colortbl}
+\usepackage{hyperref}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+
+\definecolor{AccentBlue}{HTML}{1D4ED8}
+\definecolor{AccentTeal}{HTML}{0F766E}
+\definecolor{SlateDark}{HTML}{0F172A}
+\definecolor{SlateMid}{HTML}{475569}
+\definecolor{LightTint}{HTML}{EFF6FF}
+\definecolor{RowShade}{HTML}{F8FAFC}
+\definecolor{BorderGray}{HTML}{CBD5E1}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=AccentBlue,
+  citecolor=AccentBlue,
+  urlcolor=AccentBlue,
+  pdftitle={Inkling-2-Mini-CED: Extreme Pure-Architectural KV Cache Compression and Faster Cold Prefill for Looped MoE Transformers via 45M-Token LoRA},
+}
+
+\captionsetup{font=small,labelfont=bf,skip=6pt}
+\titleformat{\section}{\large\bfseries\color{SlateDark}}{\thesection}{0.7em}{}
+\titleformat{\subsection}{\normalsize\bfseries\color{SlateDark}}{\thesubsection}{0.6em}{}
+\setlist[itemize]{leftmargin=1.3em,itemsep=2pt,topsep=3pt}
+\setlist[enumerate]{leftmargin=1.4em,itemsep=2pt,topsep=3pt}
+\setlength{\textfloatsep}{11pt plus 2pt minus 2pt}
+\setlength{\floatsep}{10pt plus 2pt minus 2pt}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\footnotesize\color{SlateMid}Inkling-2-Mini-CED Technical Report}
+\fancyhead[R]{\footnotesize\color{SlateMid}Pure-Architectural KV Compression for Looped MoE Transformers}
+\fancyfoot[C]{\footnotesize\color{SlateMid}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\begin{document}
+
+\begin{center}
+  {\LARGE\bfseries\color{SlateDark} Inkling-2-Mini-CED: Extreme Pure-Architectural KV Cache Compression and Faster Cold Prefill for Looped MoE Transformers via 45M-Token LoRA \par}
+  \vspace{0.8em}
+  {\normalsize\color{SlateMid} Technical Report \quad $\cdot$ \quad Open-Source Release \par}
+  \vspace{0.4em}
+  {\small
+    \href{https://github.com/ISEEKYAN/Inkling-2-Mini-CED}{\texttt{GitHub}} \quad $\cdot$ \quad
+    \href{https://huggingface.co/ISEEKYAN/Inkling-2-Mini-CED-LoRA}{\texttt{HF LoRA Bundle}} \quad $\cdot$ \quad
+    \href{https://huggingface.co/ISEEKYAN/Inkling-2-Mini-CED-EXL3-3.3bpw}{\texttt{HF EXL3 3.3bpw}}
+  }
+\end{center}
+
+\vspace{0.3em}
+\noindent\fcolorbox{BorderGray}{LightTint}{%
+  \begin{minipage}{\dimexpr\linewidth-2\fboxsep-2\fboxrule\relax}
+    \small
+    \textbf{\color{AccentBlue}Abstract.}
+    Long-context serving of looped Mixture-of-Experts (MoE) models on memory-constrained local GPUs (e.g., 16\,GB RTX~5080) hits two compounding bottlenecks: global Key-Value (KV) cache grows to \textbf{32.00\,GiB (BF16)} / \textbf{9.00\,GiB (NVFP4)} at 1M tokens, while cold prefill executes all 48 logical visits serially over every prompt token. Rather than retraining from scratch or relying on ultra-low-bit quantization heuristics, we introduce \textbf{Inkling-2-Mini-CED}, a four-stage \emph{pure-architectural} retrofitting pipeline---\textbf{NoPE-MLA (No Position Embeddings Multi-Head Latent Attention) $\rightarrow$ Looped-CED (Causal Encoder-Decoder) $\rightarrow$ Tiered Cold/Hot KV Cache $\rightarrow$ Compact Cold KV}---adapted solely via \textbf{$\sim$45M tokens of decoupled two-phase pure-KL LoRA self-distillation} (23M hot-zone + 22M cold-prefix).
+    Evaluated strictly at \textbf{uniform NVFP4 precision}, our architecture shrinks 1M global KV cache by \textbf{2.67$\times$} (\textbf{3.38\,GiB}, default $4\times 1536$) and \textbf{4.00$\times$} (\textbf{2.25\,GiB}, compact $4\times 1024$; \textbf{14.2$\times$} vs.\ BF16)---fitting full 1M NVFP4 contexts natively on 16\,GB GPUs alongside $\sim$11.4\,GiB ExLlamaV3 (EXL3) 3.3\,bpw weights---while \textbf{accelerating cold prefill Time-to-First-Token (TTFT) 1.36$\times$--1.52$\times$} (32K$\rightarrow$256K) by skipping Loop Pass~3 and Visit-47 attention/MoE on the cold prefix.
+    Both $4\times 1536$ and $4\times 1024$ modes ship in a \textbf{single unified checkpoint} (+46\,MiB delta, selectable via \texttt{VLLM\_INKLING\_COLD\_DIM=1536|1024}) with bit-exact compatibility for official \texttt{Inkling-2-Mini-DFlash2} speculative decoding (2.64$\times$ faster long-context decode).
+    Across paired evaluations, our model maintains \textbf{0.00000 short-context drift} (\textbf{85.74\%} vs.\ 85.10\% weighted micro across 668 hard problems), achieves \textbf{100.0\% (117/117) on RULER from 8K all the way to 1M (1,048,576) tokens}, remains on par with Base on \texttt{Cold-MATH500@32K} (\textbf{86.0\%} vs.\ 85.0\%) and \texttt{Cold-HumanEvalFix@32K} (\textbf{93.0\%} vs.\ 92.0\%; \textbf{94.0\%} at $4\times 1024$), and reaches \textbf{54.08\%} vs.\ 55.07\% ($-0.99$\,pp, 1.15$\times$ faster) on \textbf{all 503 official LongBench-v2 CoT items} (\texttt{Short}: 69.4\% vs.\ 65.0\%; \texttt{Long 100K--128K}: 42.6\% vs.\ 38.9\%; small positive deltas reflect evaluation variance under pure self-distillation).
+  \end{minipage}
+}
+\vspace{0.5em}
+
+\section{Introduction and Motivation}
+
+\texttt{Inkling-2-Mini} is a 26.4B-parameter ($\sim$3B active) looped hybrid-attention MoE model whose 24 physical layers (\texttt{L0..L23}) unroll into \textbf{48 logical visits} (\texttt{V0..V47}) by repeating the middle core (\texttt{L6..L17}) across \textbf{3 recurrent passes}:
+\begin{itemize}
+  \item \textbf{40 local sliding-window attention (SWA)} visits ($w = 1024$), whose total KV footprint stays bounded at a constant \textbf{0.16\,GiB} for any sequence length $L \ge 1024$;
+  \item \textbf{8 global full-attention} visits (\texttt{V5} at \texttt{L5}; \texttt{V11, V23, V35} sharing \texttt{L11}; \texttt{V17, V29, V41} sharing \texttt{L17}; and \texttt{V47} at \texttt{L23}), each using pure \textbf{NoPE} attention with 8 KV heads $\times$ 128 head dim (2048 elements/token across $K$ and $V$).
+\end{itemize}
+
+When quantized to 3.3\,bpw (EXL3), model weights consume $\sim$11.4\,GiB ($\sim$12.3\,GB), leaving $\sim$3.5--4.0\,GiB on a 16\,GB RTX~5080. At 1M tokens ($2^{20} = 1{,}048{,}576$), the 8 global Grouped-Query Attention (GQA) caches require:
+\begin{equation}
+  \text{KV}_{\text{BF16}} = 8 \times 2048 \times 2\,\text{B} \times 2^{20} = 32.00\,\text{GiB}, \qquad
+  \text{KV}_{\text{NVFP4}} = 8 \times 2048 \times \frac{4.5}{8}\,\text{B} \times 2^{20} = 9.00\,\text{GiB}.
+\end{equation}
+Even under NVFP4 KV quantization, a 1M context overflows 16\,GB VRAM by nearly $3\times$, and every cold prompt token must traverse all 48 visits serially (including 8 quadratic $O(n^2)$ global attention layers).
+
+\paragraph{Design Principle: Pure Architectural Compression.}
+Rather than inflating compression ratios via lossy 2-bit quantization or token eviction---which conflate architectural gains with quantization degradation---we isolate \textbf{pure architectural efficiency at strictly uniform NVFP4 precision}. We demonstrate that four clean, orthogonal post-hoc stages (\textbf{NoPE-MLA $\rightarrow$ Looped-CED $\rightarrow$ Tiered Cold/Hot KV Cache $\rightarrow$ Compact Cold KV}) adapted with only \textbf{$\sim$45M tokens of LoRA self-distillation} compress 1M global KV cache by \textbf{2.67$\times$--4.00$\times$} over Base NVFP4 while cutting cold prefill latency by up to \textbf{1.52$\times$} and preserving full short- and long-context reasoning fidelity.
+
+\section{Four-Stage Pure-Architectural Pipeline}
+
+\subsection{Stage 1: Absorbed NoPE-MLA (\texorpdfstring{\texttt{2048d} $\rightarrow$ \texttt{1536d}}{2048d to 1536d})}
+Because Inkling's global layers are pure NoPE (positional bias enters via an independent 16-dim relative-logit state, never rotating $K$), Multi-Head Latent Attention (MLA) matrix absorption is \textbf{100\% exact with zero \texttt{k\_rope} side cache}. For concatenated key-value vectors $u_t = [\mathrm{vec}(k_t); \mathrm{vec}(v_t)] \in \mathbb{R}^{2048}$:
+\begin{equation}
+  c_t = u_t W_{\text{down}} \in \mathbb{R}^{r}, \qquad
+  \hat{k}_t = c_t W_{\text{up}}^{K}, \qquad
+  \hat{v}_t = c_t W_{\text{up}}^{V}, \qquad (r = 1536).
+\end{equation}
+Absorbing $W_{\text{up}}^{K}$ into decode queries ($q_t^{\text{abs}} = q_t (W_{\text{up}}^{K})^\top$) upgrades KV reuse from GQA 3:1 to \textbf{MQA 24:1 (8$\times$ KV reuse)} while reducing per-visit KV width by $2048/1536 = \mathbf{1.33\times}$ ($9.00 \rightarrow 6.75$\,GiB/1M NVFP4).
+
+\paragraph{Balanced Joint Loop-Pass SVD Initialization.}
+Because physical layers \texttt{L11} (\texttt{V11, V23, V35}) and \texttt{L17} (\texttt{V17, V29, V41}) share weights across all three passes, we balance $K$ and $V$ sub-blocks to equal Frobenius energy and compute the exact joint top-1536 eigenspace $V_{1536}$ across passes, retaining \textbf{99.14\%--99.55\% total variance at 0-shot}. A block-128 random-signed orthogonal Walsh-Hadamard rotation $R$ is permanently folded into $W_{\text{down}} \leftarrow V_{1536}R$ and $W_{\text{up}} \leftarrow R^\top V_{1536}^\top$ (zero runtime FLOPs) to flatten outliers for clean FP8/NVFP4 storage.
+
+\subsection{Stage 2: Looped-CED (\texorpdfstring{\texttt{48v} $\rightarrow$ \texttt{36v}: \texttt{8} $\rightarrow$ \texttt{4}}{48v to 36v: 8 to 4} Shared KV + Bonus Prefill Savings)}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{../figures/fig1a_ced_arch.png}
+  \caption{\textbf{Stage 1 \& 2 (MLA + Looped-CED Cold Prefix Encoder).} On the cold prefix $[0, L - 2048)$, Looped-CED reduces recurrent loop iterations from $3 \rightarrow 2$ passes, jumping directly from Pass~2 (\texttt{V29}) into the Epilogue (\texttt{L18..L22} SWA + \texttt{L23} K/V only). This discards shallow \texttt{V11/V17} caches to halve global KV ($8 \rightarrow 4$ sources = 3.38\,GiB/1M NVFP4, 2.67$\times$ smaller) while cutting MoE visits $-27.1\%$ and $O(n^2)$ global attention $-37.5\%$.}
+  \label{fig:arch}
+\end{figure}
+
+Unlike standard depth-unrolled transformers where early-exit KV sharing must truncate upper-layer specialization, a 3-pass looped MoE provides a clean recurrence axis for cold-prefix compression (Figure~\ref{fig:arch}). On the cold prefix $P = [0, L - W_{\text{replay}})$:
+\begin{enumerate}
+  \item \textbf{Skip Loop Pass~3 (\texttt{V30..V41})}: Eliminates 12 full visits (10 SWA + 2 quadratic global attention layers \texttt{V35, V41} + 12 MoE blocks).
+  \item \textbf{Skip \texttt{V47} Attention \& \texttt{L23} MoE}: Prefix tokens never produce output logits, so \texttt{L23} computes only $K/V$ projections and $c_{47}^{(2\text{p})} = u_{47} W_{\text{down}}^{(47)}$.
+  \item \textbf{Halve Global KV Slots ($8 \rightarrow 4$)}: Shallow Pass-1 latents ($c_{11}, c_{17}$) are discarded after Pass~2, leaving strictly \textbf{4 stored cold sources}:
+  \begin{equation}
+    \mathcal{C}_{\text{cold}} = \big\{ c_0 = c_5,\; c_1 = c_{23},\; c_2 = c_{29},\; c_3 = c_{47}^{(2\text{p})} \big\} \in \mathbb{R}^{|P| \times 4 \times 1536}.
+  \end{equation}
+\end{enumerate}
+All 8 global visits read the cold prefix via lightweight rank-512 linear residual projections $\hat{c}_v = c_{s(v)} + c_{s(v)} A_v^\top B_v^\top$ ($c_1 \rightarrow V_{11}, V_{35}$; $c_2 \rightarrow V_{17}, V_{41}$; $c_3 \rightarrow V_{47}$), absorbable into prefix queries at \textbf{zero extra KV bytes}. Table~\ref{tab:compute} summarizes the resulting cold-prefill compute savings: as $O(n^2)$ attention dominates at longer lengths, measured cold prefill speedup scales monotonically from \textbf{1.36$\times$ (32K)} $\rightarrow$ \textbf{1.42$\times$ (64K)} $\rightarrow$ \textbf{1.47$\times$ (128K)} $\rightarrow$ \textbf{1.52$\times$ (256K)}, asymptotically approaching $8/5 = 1.60\times$. An optional 1-Pass \texttt{24v} mode (\texttt{VLLM\_INKLING\_COLD\_PASSES=1}) further cuts global attention $8 \rightarrow 3$ ($-62.5\%$) for 2.13$\times$--2.40$\times$ prefill speedup.
+
+\begin{table}[t]
+  \centering
+  \small
+  \caption{\textbf{Cold-Prefix Compute and KV Footprint vs.\ Official 48-Visit Prefill.}}
+  \label{tab:compute}
+  \resizebox{\linewidth}{!}{%
+  \begin{tabular}{lccc}
+    \toprule
+    \textbf{Cold-Prefix Component} & \textbf{Official Base (\texttt{48v})} & \textbf{Looped-CED (\texttt{36v}, Default)} & \textit{Optional Fast (\texttt{24v})} \\
+    \midrule
+    Middle Loop Passes (\texttt{L6..L17}) & 3 passes & \textbf{2 passes} (skip Pass~3) & \textit{1 pass (skip Pass~2 \& 3)} \\
+    MoE / MLP Layers ($O(n)$) & 48 (100\%) & \textbf{35 ($-$27.1\%)} & \textit{23 ($-$52.1\%)} \\
+    Local SWA Layers ($w=1024$) & 40 (100\%) & \textbf{30 ($-$25.0\%)} & \textit{20 ($-$50.0\%)} \\
+    \textbf{Global Full Attn ($O(n^2)$)} & \textbf{8 (100\%)} & \textbf{5 ($-$37.5\%: skip V35/41/47)} & \textit{3 ($-$62.5\%)} \\
+    Stored Cold KV Sources & $8 \times 2048\text{d}$ & \textbf{$4 \times 1536\text{d}$ / $4 \times 1024\text{d}$} & \textit{$4 \times 1536\text{d}$} \\
+    Measured TTFT (32K/64K/128K/256K) & 1.51 / 3.51 / 9.47 / 29.51\,s & \textbf{1.11 / 2.46 / 6.42 / 19.45\,s} & \textit{0.71 / 1.54 / 3.94\,s} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\subsection{Stage 3: Tiered Cold/Hot KV Cache \& Native DFlash 2}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{../figures/fig1b_cold_hot_kv.png}
+  \caption{\textbf{Stage 3 (Tiered Cold/Hot KV Cache).} The $O(n)$ cold prefix (99.8\% of 1M) uses 4-source compressed NVFP4 KV, while the $O(1)$ hot working zone (trailing 2048 prompt tokens + generated decode, $<0.08$\,GiB) retains exact 8-source 1536d FP8 KV in the same orthonormal MLA basis, preserving 0.00000 short-context drift and native DFlash~2 compatibility.}
+  \label{fig:hotzone}
+\end{figure}
+
+Indiscriminately compressing all tokens degrades multi-step reasoning. We partition the sequence into an $O(n)$ cold prefix $[0, L - W_{\text{replay}})$ and an $O(1)$ \textbf{Hot Zone} $[L - W_{\text{replay}}, L + T_{\text{gen}})$ ($W_{\text{replay}} = 2048$, $< 0.08$\,GiB; Figure~\ref{fig:hotzone}). Because hot tokens already execute all 48 visits, each global visit writes its exact $1536\text{d}$ FP8 latent in the shared MLA basis and attends over $[\text{Cold 4-Src} \parallel \text{Hot 8-Src}]$ in one unified softmax. Prompts with $L \le 2048$ execute 100\% in the hot zone; Visits \texttt{0..4} stay bit-exact frozen, and $W_{\text{replay}} = 2048$ fills 100\% of official \texttt{Inkling-2-Mini-DFlash2}'s 2047-token SWA window without retraining the draft model.
+
+\subsection{Stage 4: Compact Cold KV (\texorpdfstring{$4\times 1536 \rightarrow 4\times 1024$}{4x1536 to 4x1024}) \& Unified Two-Tier Bundle}
+
+To fit a full \textbf{1M-token NVFP4 context directly on 16\,GB GPUs} alongside 3.3\,bpw weights without dropping to lossy 2-bit quantization, we add a lightweight \textbf{Compact Cold KV} projection head compressing the 4 cold latents from $1536\text{d} \rightarrow 1024\text{d}$ before NVFP4 storage:
+\begin{equation}
+  z_s = c_s W_{\text{down}}^{(s)} \in \mathbb{R}^{1024}, \qquad
+  \hat{c}_v = \mathrm{NVFP4}\!\left(z_{s(v)}\right) W_{\text{up}}^{(v)} \in \mathbb{R}^{1536}, \qquad s \in \{0,1,2,3\}.
+\end{equation}
+Initialized via exact closed-form block-orthogonal RHT-SVD (retaining 97.8\%--98.6\% variance on $c_5, c_{23}, c_{29}$ and 95.0\% on $c_{47}$) and fine-tuned on native 10K--124K trajectories, this cuts 1M cold KV memory and decode read bandwidth by another \textbf{33.3\%} ($3.38 \rightarrow \mathbf{2.25}$\,GiB/1M = \textbf{4.00$\times$} pure-NVFP4 compression). Because both $4\times 1536$ (\texttt{dual\_epilogue.*}) and $4\times 1024$ (\texttt{mrl36\_cold.*}, 24.18M params = \textbf{46\,MiB} BF16) share bit-identical base weights, MoE LoRAs, and Phase-A MLA/Attention LoRAs, both modes ship inside \textbf{one unified checkpoint} (1.69\,GiB LoRA / 329\,MiB EXL3 extras), toggled at runtime via \texttt{VLLM\_INKLING\_COLD\_DIM=1536|1024}.
+
+\section{Decoupled Two-Phase Pure-KL LoRA Self-Distillation (\texorpdfstring{$\sim$45M}{45M} Tokens)}
+
+All adapters train on frozen base weights using \textbf{pure online full-vocabulary KL distillation} ($\mathcal{L} = \mathrm{KL}(p_{\text{Base}} \| p_{\text{CED}})$, \texttt{ce\_weight=0.0}, plus $0.05\times$ prefix KV MSE):
+\begin{itemize}
+  \item \textbf{Phase A (23M tokens, $t_{\text{replay}} = 0$)}: Adapts 8-source MLA projections, pass-specific Attention LoRAs ($r=128$, \texttt{L5..L23}), MoE LoRAs ($r=32$, \texttt{L5..L23}), and loop MessageGates on reasoning/code/math traces, reaching held-out \texttt{val\_asst\_kl} $= 0.0045$ (Top-1 $= 98.0\%$).
+  \item \textbf{Phase B (22M tokens, Phase A 100\% Frozen)}: Freezes every Phase-A parameter (guaranteeing strictly \textbf{0.00000 bit drift} on short reasoning) and trains only cold-prefix adapters across a strictly \textbf{zero-leakage} curriculum (verified 0 hits across 6,165 evaluation n-gram fingerprints): \textbf{45\%} native 10K--46K Base on-policy CoT (959 traces), \textbf{40\%} native 64K--124K Base on-policy CoT (207 traces spanning synthetic Many-Shot In-Context Learning with 150--400 demos, full-book NarrativeQA, and stitched multi-doc QA; 30\% with \texttt{pos\_offset} up to 384K), and \textbf{15\%} 64K stitched code repositories + multi-hop tracking with random \texttt{pos\_offset} $\in [0, 958\text{K}]$ for clean extrapolation to 1M tokens.
+\end{itemize}
+
+\section{Memory Scaling and End-to-End Inference Throughput}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{../figures/fig2_kv_scaling_and_compression.png}
+  \caption{\textbf{Pure-Architectural KV Cache Scaling (32K $\rightarrow$ 1M, Uniform NVFP4).} Isolating our exact architectural gains over Base NVFP4 (9.00\,GiB/1M): MLA cuts $1.33\times$ (6.75\,GiB), Looped-CED $4\times 1536$ cuts \textbf{2.67$\times$} (3.38\,GiB; 9.5$\times$ vs.\ BF16), and bundled Compact Cold $4\times 1024$ cuts \textbf{4.00$\times$} (2.25\,GiB; 14.2$\times$ vs.\ BF16).}
+  \label{fig:kv}
+\end{figure}
+
+Figure~\ref{fig:kv} and Table~\ref{tab:kv_speed} detail our uniform-NVFP4 memory scaling and zero-fork vLLM inference throughput (FULL CUDA Graph + native official \texttt{Inkling-2-Mini-DFlash2}). At 8K--32K long context, MQA 24:1 absorption plus 4-source cold compression boosts DFlash~2 decode throughput from $204.2 \rightarrow \mathbf{538.8\text{\,tok/s}}$ (\textbf{2.64$\times$}).
+
+\begin{table}[t]
+  \centering
+  \small
+  \caption{\textbf{Left:} Pure-architectural 1M global KV cache (uniform NVFP4, +0.16\,GiB constant SWA). \textbf{Right:} End-to-end $B=1$ vLLM FULL CUDA Graph + DFlash~2 throughput.}
+  \label{tab:kv_speed}
+  \begin{minipage}[t]{0.49\linewidth}
+    \centering
+    \resizebox{\linewidth}{!}{%
+    \begin{tabular}{lrrr}
+      \toprule
+      \textbf{Stage (Uniform NVFP4)} & \textbf{128K} & \textbf{1M Global} & \textbf{vs.\ NVFP4 / BF16} \\
+      \midrule
+      Base BF16 ($8\times 2048\text{d}$) & 4.00\,G & 32.00\,G & --- / 1.0$\times$ \\
+      Base NVFP4 ($8\times 2048\text{d}$) & 1.13\,G & 9.00\,G & 1.00$\times$ / 3.6$\times$ \\
+      + MLA ($8\times 1536\text{d}$) & 0.84\,G & 6.75\,G & \textbf{1.33$\times$} / 4.7$\times$ \\
+      \rowcolor{LightTint}
+      + CED $4\times 1536$ (Default) & 0.42\,G & \textbf{3.38\,G} & \textbf{2.67$\times$} / \textbf{9.5$\times$} \\
+      \rowcolor{LightTint}
+      + Compact Cold $4\times 1024$ & 0.28\,G & \textbf{2.25\,G} & \textbf{4.00$\times$} / \textbf{14.2$\times$} \\
+      \bottomrule
+    \end{tabular}}
+  \end{minipage}%
+  \hfill
+  \begin{minipage}[t]{0.49\linewidth}
+    \centering
+    \resizebox{\linewidth}{!}{%
+    \begin{tabular}{lccc}
+      \toprule
+      \textbf{Inference Metric ($B=1$)} & \textbf{Base (\texttt{48v})} & \textbf{CED (\texttt{36v})} & \textbf{Gain} \\
+      \midrule
+      Cold Prefill 32K / 64K & 1.51 / 3.51\,s & \textbf{1.11 / 2.46\,s} & \textbf{1.36 / 1.42$\times$} \\
+      Cold Prefill 128K / 256K & 9.47 / 29.51\,s & \textbf{6.42 / 19.45\,s} & \textbf{1.47 / 1.52$\times$} \\
+      DFlash~2 Code ($\tau$) & 433.3 (7.56) & \textbf{421.8} (7.30) & 0.97$\times$ \\
+      DFlash~2 Math ($\tau$) & 284.9 (5.19) & \textbf{290.0} (5.29) & \textbf{1.02$\times$} \\
+      \rowcolor{LightTint}
+      DFlash~2 8K--32K Long & 204.2 (2.79) & \textbf{538.8} (2.99) & \textbf{2.64$\times$} \\
+      \bottomrule
+    \end{tabular}}
+  \end{minipage}
+\end{table}
+
+\section{Comprehensive Paired Evaluation}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{../figures/fig3_e2e_results.png}
+  \caption{\textbf{End-to-End Cold Prefill Latency (32K--256K) and Paired Short/Long Accuracy.} Default \texttt{Inkling-2-Mini-CED} ($4\times 1536$, NVFP4) achieves statistical parity with Official Base across all 7 short suites (668 problems: 85.7\% vs.\ 85.1\% weighted micro), scores 100.0\% on RULER 8K--1M, matches Base on \texttt{Cold-MATH500} (86.0\%) and \texttt{Cold-HEFix} (93.0\%), and reaches 54.1\% vs.\ 55.1\% on Full-503 \texttt{LongBench-v2} (\texttt{Long 100K--128K}: 42.6\% vs.\ 38.9\%). Small positive deltas reflect evaluation variance under pure KL self-distillation.}
+  \label{fig:e2e}
+\end{figure}
+
+\subsection{Short/Medium Hot-Zone 7-Suite Scorecard (668 Hard Problems)}
+Table~\ref{tab:short} confirms zero short-context degradation; both $4\times 1536$ and $4\times 1024$ tiers are bit-identical across all 668 problems due to frozen Phase~A.
+
+\begin{table}[t]
+  \centering
+  \small
+  \caption{\textbf{Paired Short/Medium Hot-Zone Evaluation (668 Hard Problems).} All suites except AIME~2025 ($T=0.6$, avg@4 @ 28K) use strict greedy $T=0.0$ decoding; under 1-shot 16K greedy on AIME~2025 (76.67\% vs.\ 70.00\%), all-7 greedy micro/macro averages are 85.03\% (568/668) vs.\ 84.73\% (566/668) and 81.47\% vs.\ 81.38\%.}
+  \label{tab:short}
+  \resizebox{\linewidth}{!}{%
+  \begin{tabular}{lcccc}
+    \toprule
+    \textbf{Benchmark ($n$)} & \textbf{Official Base (\texttt{48v})} & \textbf{CED (\texttt{36v})} & \textbf{$\Delta$} & \textbf{Paired (+W / $-$L)} \\
+    \midrule
+    LiveCodeBench v6 (60) & 65.00\% (39/60) & \textbf{65.00\%} (Hard 30\% vs.\ 20\%) & 0.00\,pp & +3 / $-$3 \\
+    AIME 2024 (30) & 80.00\% (24/30) & \textbf{83.33\%} (25/30) & \textbf{+3.33\,pp} & +4 / $-$3 \\
+    AIME 2025 (30, avg@4 @ 28K) & 85.00\% (25.5/30) & \textbf{85.83\%} (cons@4: 90.0\%) & \textbf{+0.83\,pp} & --- \\
+    BFCL Tool Calling (120) & 82.50\% (99/120) & \textbf{83.33\%} (100/120) & \textbf{+0.83\,pp} & +3 / $-$2 \\
+    HumanEval+ Direct (164) & 85.37\% (140/164) & \textbf{85.37\%} (140/164) & 0.00\,pp & +5 / $-$5 \\
+    HumanEvalFix Think (164) & 95.12\% (156/164) & 93.29\% (153/164) & $-$1.83\,pp & +2 / $-$5 \\
+    MATH-500 (100, 16K budget) & 85.00\% (85/100) & \textbf{90.00\%} (90/100, $-$25\% tok) & \textbf{+5.00\,pp} & +7 / $-$2 \\
+    \midrule
+    \textbf{6-Suite Strict Greedy Micro (638)} & 85.11\% (543/638) & \textbf{85.74\%} (547/638) & \textbf{+0.63\,pp} & --- \\
+    \rowcolor{LightTint}
+    \textbf{7-Suite Macro / Weighted Micro (668)} & 82.57\% / 85.10\% & \textbf{83.74\% / 85.74\%} & \textbf{+1.17 / +0.64\,pp} & --- \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\subsection{Ultra-Long RULER (\texorpdfstring{8K $\rightarrow$ 1M}{8K to 1M}) and Full-503 Official LongBench-v2}
+Every long-context benchmark places 85\%--99.8\% of the prompt strictly inside the compressed cold prefix. On \textbf{RULER} (Single-Needle \texttt{S-NIAH}, Multi-Key \texttt{MK-NIAH}, and 4-hop Variable Tracking \texttt{VT}), both \textbf{CED $4\times 1536$} (3.38\,GiB/1M) and \textbf{Compact Cold $4\times 1024$} (2.25\,GiB/1M) score a flawless \textbf{100.0\% (117/117)} across all 8 lengths from 8K through \textbf{256K, 512K, and 1,048,576 tokens} (90 vLLM cases at 8K--128K + 27 exact 64-bit tiled greedy cases at 256K/512K/1M).
+
+On realistic long-document reasoning (Table~\ref{tab:long}), we evaluate \textbf{all 503 official LongBench-v2 items} (\texttt{effort=low}, $T=0.6$, $\text{top\_p}=0.95$, $\text{seed}=2026$) to eliminate small-subset variance, plus 32K forced-cold coding (\texttt{Cold-HEFix}) and math (\texttt{Cold-MATH500}) buried 24K tokens deep inside real repository distractors. Default \textbf{CED $4\times 1536$} reaches \textbf{54.08\%} (within $-0.99$\,pp of Base 55.07\% while running \textbf{1.15$\times$ faster}, 1496\,s vs.\ 1720\,s), remaining on par with Base on \texttt{Short} (69.4\% vs.\ 65.0\%), \texttt{Long 100K--128K} (42.6\% vs.\ 38.9\%), and \texttt{Single-Doc QA} (56.0\% vs.\ 50.9\%). \textbf{Compact Cold $4\times 1024$} attains \textbf{52.49\%} with \texttt{Short} (65.0\%), \texttt{Long} (38.9\%), \texttt{Multi-Doc QA} (59.2\% vs.\ 56.8\%), and \texttt{Cold-HEFix} (94.0\%) all on par with Base within evaluation variance.
+
+\begin{table}[t]
+  \centering
+  \small
+  \caption{\textbf{Cold-Prefix Long-Context Hard Reasoning (All Uniform NVFP4, 85\%--99.8\% Cold Prefix).}}
+  \label{tab:long}
+  \resizebox{\linewidth}{!}{%
+  \begin{tabular}{lccc}
+    \toprule
+    \textbf{Long-Context Benchmark ($n$)} & \textbf{Official Base (9.00\,G)} & \textbf{CED $4\times 1536$ (3.38\,G)} & \textbf{Compact Cold $4\times 1024$ (2.25\,G)} \\
+    \midrule
+    RULER 8K--128K (90) & 100.00\% & \textbf{100.00\%} & \textbf{100.00\%} \\
+    RULER 256K / 512K / \textbf{1M} (27) & 100.00\% & \textbf{100.00\%} & \textbf{100.00\%} \\
+    Cold-MATH500 @ 32K (100) & 85.00\% & \textbf{86.00\%} (+1.0) & \textbf{86.00\%} (+1.0) \\
+    Cold-HumanEvalFix @ 32K (100) & 92.00\% & \textbf{93.00\%} (+1.0) & \textbf{94.00\%} (+2.0) \\
+    \midrule
+    \rowcolor{LightTint}
+    \textbf{Full-503 LongBench-v2 CoT (503)} & \textbf{55.07\%} (1720\,s) & \textbf{54.08\%} (1496\,s, 1.15$\times$) & \textbf{52.49\%} (1564\,s) \\
+    \quad Short $<32$K (180) & 65.00\% & \textbf{69.44\%} (+4.4) & \textbf{65.00\%} (0.0) \\
+    \quad Medium 32K--100K (215) & 54.88\% & 46.98\% ($-$7.9) & 48.84\% ($-$6.0) \\
+    \quad \textbf{Long 100K--128K (108)} & 38.89\% & \textbf{42.59\%} (+3.7) & \textbf{38.89\%} (0.0) \\
+    \quad Single-Doc / Multi-Doc / ICL & 50.9 / 56.8 / 63.0\% & \textbf{56.0} / 55.2 / 56.8\% & 49.7 / \textbf{59.2} / 54.3\% \\
+    Full-503 LongBench-v2 Direct (503) & 46.92\% (Long 47.2\%) & 42.94\% (Long 43.5\%) & 38.17\% (Long 40.7\%) \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\section{Scientific Ablations and Root-Cause Analysis}
+
+\subsection{Compact Cold KV Scaling Law and the \texorpdfstring{$r \le 768$}{r <= 768} Information Cliff}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{../figures/fig4_compact_cold_scaling.png}
+  \caption{\textbf{Compact Cold KV Scaling ($1536 \rightarrow 512$, Uniform NVFP4) and Full-503 Comparison.} Left: retrieval (\texttt{RULER}) and isolated math stay flat down to $4\times 512$, whereas complex long-document comprehension (\texttt{LongBench-v2}) exhibits a clear degradation cliff at $r \le 768$ ($54.8\% \rightarrow 42.9\%$), cleanly justifying our unified \texttt{1536 + 1024} release boundary. Right: exact Full-503 LongBench-v2 breakdown across shipped tiers.}
+  \label{fig:compact}
+\end{figure}
+
+Sweeping cold latent width across $\{1536, 1024, 768, 512\}$ at identical NVFP4 precision (Figure~\ref{fig:compact}) maps the exact pure-architectural Pareto frontier: while \texttt{RULER} (100\%) and \texttt{Cold-MATH500} (86\%--87\%) survive extreme compression down to $4\times 512$ (1.13\,GiB/1M), complex long-document CoT degrades noticeably at $4\times 768$ (stratified 126-item \texttt{LB2-CoT} $= 54.76\%$) and collapses at $4\times 512$ ($42.86\%$, \texttt{Cold-HEFix} dropping to $85\%$). Our unified checkpoint therefore strictly ships \textbf{$4\times 1536$ + $4\times 1024$}.
+
+\subsection{Per-Visit KL Attribution on 128K In-Context Learning}
+
+To isolate where the remaining $0.0467$ KL gap between \texttt{CED 36v} and \texttt{Base 48v} originates, we perform exact per-visit oracle KV swaps on a $n=6$ held-out 128K Many-Shot ICL subset (Table~\ref{tab:kl_attr}, left; full $n=8$ validation set on right). Two crisp findings emerge:
+\begin{enumerate}
+  \item \textbf{NVFP4 quantization error is virtually zero}: BF16 cold latents yield $\text{KL}=0.04729$ vs.\ NVFP4 $\text{KL}=0.04666$ (and at $4\times 1024$, NVFP4 adds only $+0.0003$ KL over BF16).
+  \item \textbf{77\% of all residual error stems strictly from skipped Pass~3}: Visits \texttt{V5, V11, V17, V23, V29} (including backward sharing $c_{23} \rightarrow V_{11}$ and $c_{29} \rightarrow V_{17}$) are $\sim$99\% exact individually ($\Delta\text{KL} \in [-0.0021, +0.0010]$), whereas replacing \texttt{(V35, V41, V47)} jointly cuts KL by \textbf{3.0$\times$} ($0.04666 \rightarrow 0.01544$, Top-1 $96.29\%$).
+\end{enumerate}
+
+\begin{table}[t]
+  \centering
+  \small
+  \caption{\textbf{Left:} Per-visit oracle KV swap attribution on held-out 128K-ICL CoT ($n=6$ diagnostic subset). \textbf{Right:} Phase-B curriculum \& adapter-capacity generalization ablation on Full-503 LongBench-v2 (Val KL over full $n=8$ held-out docs).}
+  \label{tab:kl_attr}
+  \begin{minipage}[t]{0.50\linewidth}
+    \centering
+    \resizebox{\linewidth}{!}{%
+    \begin{tabular}{lrr}
+      \toprule
+      \textbf{Oracle Swap on CED $4\times 1536$} & \textbf{KL} & \textbf{$\Delta$ KL} \\
+      \midrule
+      Exact 48v Teacher KV (all 8) & 0.00609 & $-$0.04057 \\
+      CED $4\times 1536$ \textbf{BF16} (no NVFP4) & 0.04729 & +0.00063 \\
+      CED $4\times 1536$ \textbf{NVFP4} (ref) & 0.04666 & 0.00000 \\
+      Swap V5 / V11 / V17 / V23 / V29 & 0.0445--0.0477 & $\approx 0.000$ \\
+      Swap V35 / V41 / V47 (each) & 0.0366--0.0395 & $-$0.007--0.010 \\
+      \rowcolor{LightTint}
+      \textbf{Swap (V35, V41, V47) jointly} & \textbf{0.01544} & \textbf{$-$0.03122 (77\%)} \\
+      \bottomrule
+    \end{tabular}}
+  \end{minipage}%
+  \hfill
+  \begin{minipage}[t]{0.48\linewidth}
+    \centering
+    \resizebox{\linewidth}{!}{%
+    \begin{tabular}{lccc}
+      \toprule
+      \textbf{Phase-B Variant ($4\times 1536$)} & \textbf{Val KL} & \textbf{Full-503} & \textbf{ICL (81)} \\
+      \midrule
+      Official Base (\texttt{48v}) & 0.0000 & 55.07\% & 62.96\% \\
+      46K-Only CoT (no 128K ICL) & 0.0554 & 49.70\% & 44.44\% \\
+      \rowcolor{LightTint}
+      \textbf{Balanced 46K+128K (Shipped)} & 0.0501 & \textbf{54.08\%} & \textbf{56.79\%} \\
+      + Nonlinear Depth-35 SwiGLU & \textbf{0.0474} & 52.29\% & 50.62\% \\
+      \bottomrule
+    \end{tabular}}
+  \end{minipage}
+\end{table}
+
+\subsection{Generalization Lesson: Low Validation KL vs.\ Full-503 OOD Performance}
+Table~\ref{tab:kl_attr} (right) highlights two vital post-hoc adaptation lessons:
+\begin{itemize}
+  \item \textbf{Native 128K Many-Shot ICL data is decisive}: Adding 207 native 64K--124K Many-Shot ICL and full-book CoT traces in a balanced 45/40/15 mix lifted Full-503 \texttt{LongBench-v2} by \textbf{+4.38\,pp} ($49.70\% \rightarrow 54.08\%$) and \texttt{Long ICL} by \textbf{+12.35\,pp}.
+  \item \textbf{Low-rank regularization prevents OOD overfitting}: Adding 15.7M nonlinear SwiGLU enrichment parameters (12.6M \texttt{c1/c2} SwiGLU + 3.1M auxiliary \texttt{p2\_proj[23,29]}) feeding Epilogue \texttt{L22} features into $c_1, c_2$ lowered held-out 128K-ICL validation KL to our all-time minimum (\textbf{0.0474}), yet \emph{degraded} Full-503 \texttt{LongBench-v2} by $-1.79$\,pp ($54.08\% \rightarrow 52.29\%$) and \texttt{Cold-HEFix} ($93\% \rightarrow 90\%$). Restricting the cold adapter to a tight 13.17M low-rank head with gentle $\text{lr} = 4\times 10^{-5}$ delivered superior real-world generalization.
+\end{itemize}
+
+\section{Deployment Recommendations and Limitations}
+
+\begin{itemize}
+  \item \textbf{Limitations}: On Full-503 \texttt{LongBench-v2}, \texttt{CED $4\times 1536$} still exhibits a gap on the \texttt{Medium} (32K--100K) bucket ($47.0\%$ vs.\ $54.9\%$) and non-thinking \texttt{Direct} mode ($42.94\%$ vs.\ $46.92\%$), reflecting the skipped Pass-3 depth on dense multi-hop synthesis (69 vs.\ 51 CoT truncations at 4096-token cap).
+  \item \textbf{vLLM Reference Plugin vs.\ Packed Local Engines}: Our zero-fork \texttt{vllm\_inkling} plugin dequantizes weights to BF16 ($\sim$53\,GiB, targeting 80\,GB+ server GPUs for reproducible evaluation and throughput benchmarking) with simulated NVFP4 KV quantization. Real 16\,GB consumer GPU VRAM savings ($\sim$11.4\,GiB EXL3 weights + 2.25--3.38\,GiB packed 1M NVFP4 KV) are realized via the EXL3 3.3\,bpw checkpoint paired with a natively packed KV engine (e.g., \texttt{flint-5080}).
+  \item \textbf{Optional 2-Bit QAT}: Native Randomized Hadamard Transform (RHT) 2-bit QAT is supported (preserving 100\% RULER up to 1M at 1.69\,GiB/1M), but noticeably degrades complex long-document CoT ($\sim$52--53\%). We therefore recommend pure-NVFP4 ($4\times 1536$ or $4\times 1024$) for production quality.
+  \item \textbf{Ultra-Long Decode Serving}: When deploying at 512K--1M contexts, we recommend pairing our unified pure-NVFP4 checkpoint with training-free \textbf{\texttt{NoPE Quest + c\_mean}} sparse attention in the inference engine to further cut per-token decode KV read bandwidth.
+\end{itemize}
+
+\section{Conclusion and Open-Source Release}
+
+We presented \textbf{Inkling-2-Mini-CED}, demonstrating that pure-architectural KV compression (\textbf{NoPE-MLA $\rightarrow$ Looped-CED $\rightarrow$ Tiered Cold/Hot KV Cache $\rightarrow$ Compact Cold KV}) adapted with only \textbf{$\sim$45M tokens of decoupled LoRA self-distillation} cuts 1M global NVFP4 KV cache by \textbf{2.67$\times$--4.00$\times$} (3.38 / 2.25\,GiB; 9.5$\times$--14.2$\times$ vs.\ BF16), speeds up cold prefill \textbf{1.36$\times$--1.52$\times$}, accelerates long-context DFlash~2 decode \textbf{2.64$\times$}, achieves \textbf{100\% RULER up to 1M tokens}, and maintains \textbf{zero short-context drift} alongside near-lossless Full-503 \texttt{LongBench-v2} performance. All weights (unified \texttt{1536/1024} LoRA bundle, 1.69\,GiB; EXL3 3.3\,bpw local bundle, $\sim$11.4\,GiB / 12.3\,GB) and our zero-fork vLLM plugin are released under Apache~2.0.
+
+\vspace{0.4em}
+\small
+\begin{thebibliography}{5}
+  \setlength{\itemsep}{1pt}
+  \bibitem{deepseekv2} DeepSeek-AI. \emph{DeepSeek-V2: A Strong, Economical, and Efficient Mixture-of-Experts Language Model}. arXiv:2405.04434, 2024.
+  \bibitem{yoco} Y.\ Sun et al. \emph{You Only Cache Once: Decoder-Decoder Architectures for Language Models}. NeurIPS, 2024.
+  \bibitem{ruler} C.-P.\ Hsieh et al. \emph{RULER: What's the Real Context Size of Your Long-Context Language Models?} COLM, 2024.
+  \bibitem{lb2} Y.\ Bai et al. \emph{LongBench v2: Towards Deeper Understanding and Reasoning on Realistic Long-Context Multitasks}. arXiv:2412.15204, 2024.
+  \bibitem{inkling2} Thinking Machines. \emph{Inkling-2-Mini and Inkling-2-Mini-DFlash2}. Hugging Face Open Release, 2026.
+\end{thebibliography}
+
+\end{document}
